@@ -7,7 +7,22 @@ import org.json.JSONObject
 /** Playlists, favorites and "where did I stop", all in the player preferences. */
 object Store {
     const val FAVORITES = "★ Избранное"
-    private const val LONG_TRACK_MS = 10 * 60 * 1000L
+
+    class Bookmark(val track: Track, val position: Long)
+
+    fun bookmarks(c: Context): List<Bookmark> {
+        val array = JSONArray(c.playerPrefs().getString("bookmarks", "[]"))
+        return (0 until array.length()).map { array.getJSONObject(it) }.map {
+            Bookmark(Track(it.getString("title"), it.optString("subtitle"), it.getString("url"),
+                art = it.optString("art").ifBlank { null }), it.getLong("position"))
+        }
+    }
+
+    fun setBookmarks(c: Context, items: List<Bookmark>) {
+        val array = JSONArray()
+        items.forEach { array.put(json(it.track).put("position", it.position)) }
+        c.playerPrefs().edit().putString("bookmarks", array.toString()).apply()
+    }
 
     private fun json(t: Track) = JSONObject().put("title", t.title).put("subtitle", t.subtitle)
         .put("url", t.url).put("radio", t.radio).put("art", t.art)
@@ -52,7 +67,7 @@ object Store {
     fun remember(c: Context, queue: String?, url: String, position: Long, duration: Long) {
         val editor = c.playerPrefs().edit()
         if (queue != null) editor.putString("resume:$queue", "$position $url").putString("lastQueue", queue)
-        if (duration > LONG_TRACK_MS) editor.putLong("pos:$url", if (position > duration - 15_000) 0 else position)
+        if (duration > BOOK_MS) editor.putLong("pos:$url", if (position > duration - 15_000) 0 else position)
         editor.apply()
     }
 

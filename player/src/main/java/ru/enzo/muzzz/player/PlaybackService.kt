@@ -7,6 +7,8 @@ import android.content.SharedPreferences
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.net.Uri
+import android.view.KeyEvent
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
@@ -45,6 +47,22 @@ class PlaybackService : MediaSessionService() {
 
     /** A controller may strip the address from items; it travels as the media id. */
     private val callback = object : MediaSession.Callback {
+        /** In a book a double tap on the headset (next) goes 30 s back, a triple tap 30 s forward. */
+        override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo,
+                                        intent: Intent): Boolean {
+            val event = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java) ?: return false
+            val step = when (event.keyCode) {
+                KeyEvent.KEYCODE_MEDIA_NEXT -> -30_000
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> 30_000
+                else -> return false
+            }
+            if (!playerPrefs().getBoolean("headsetBook", true) || player.duration <= BOOK_MS) return false
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                player.seekTo((player.currentPosition + step).coerceIn(0, player.duration))
+            }
+            return true
+        }
+
         override fun onAddMediaItems(mediaSession: MediaSession, controller: MediaSession.ControllerInfo,
                                      mediaItems: MutableList<MediaItem>): ListenableFuture<MutableList<MediaItem>> =
             Futures.immediateFuture(mediaItems.map { it.buildUpon().setUri(it.mediaId).build() }.toMutableList())
@@ -59,6 +77,20 @@ class PlaybackService : MediaSessionService() {
     }
 
     private val progress = object : Player.Listener {
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady) {
+                pausedAt = System.currentTimeMillis()
+                pausedItem = player.currentMediaItem?.mediaId
+            } else if (pausedItem != null && pausedItem == player.currentMediaItem?.mediaId &&
+                player.duration > BOOK_MS) {
+                val back = rewindAfter(System.currentTimeMillis() - pausedAt)
+                if (back > 0) player.seekTo(maxOf(0, player.currentPosition - back))
+                pausedItem = null
+            }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = applySpeed()
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             handler.removeCallbacks(saver)
             if (isPlaying) handler.postDelayed(saver, 5_000) else save()
@@ -97,7 +129,9 @@ class PlaybackService : MediaSessionService() {
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
         val source = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http)) { spec ->
             val server = Jellyfin.server(this)
-            if (server != null && spec.uri.toString().startsWith("$server/"))
+            val local = Offline.file(this, spec.uri.toString())
+            if (local != null) spec.withUri(Uri.fromFile(local))
+            else if (server != null && spec.uri.toString().startsWith("$server/"))
                 spec.withAdditionalHeaders(mapOf("Authorization" to Jellyfin.authorization(this)))
             else spec
         }
@@ -125,7 +159,39 @@ class PlaybackService : MediaSessionService() {
             player.setAudioAttributes(attributes, !prefs.getBoolean("solo", false))
         }
         if (key == null || key == "output") applyOutput()
+        if (key == null || key == "speed") applySpeed()
+        if (key == null || key == "sleepAt") scheduleSleep()
     }
+
+    private fun applySpeed() {
+        val radio = player.currentMediaItem?.mediaMetadata?.extras?.getBoolean("radio") == true
+        player.setPlaybackSpeed(if (radio) 1f else playerPrefs().getFloat("speed", 1f))
+    }
+
+    /** Fades out during the last 20 seconds, then pauses. */
+    private val sleeper = object : Runnable {
+        override fun run() {
+            val left = playerPrefs().getLong("sleepAt", 0) - System.currentTimeMillis()
+            if (left <= 0) {
+                player.pause()
+                player.volume = 1f
+                playerPrefs().edit().remove("sleepAt").apply()
+            } else {
+                player.volume = (left / 20_000f).coerceIn(0.05f, 1f)
+                handler.postDelayed(this, if (left > 20_000) left - 20_000 else 500)
+            }
+        }
+    }
+
+    private fun scheduleSleep() {
+        handler.removeCallbacks(sleeper)
+        player.volume = 1f
+        if (playerPrefs().getLong("sleepAt", 0) > System.currentTimeMillis()) handler.post(sleeper)
+        else playerPrefs().edit().remove("sleepAt").apply()
+    }
+
+    private var pausedAt = 0L
+    private var pausedItem: String? = null
 
     private fun applyOutput() {
         val wanted = playerPrefs().getString("output", null)
@@ -144,6 +210,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         save()
         handler.removeCallbacks(saver)
+        handler.removeCallbacks(sleeper)
         playerPrefs().unregisterOnSharedPreferenceChangeListener(listener)
         getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(devices)
         session?.release()

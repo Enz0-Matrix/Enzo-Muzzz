@@ -53,6 +53,8 @@ class PlayerActivity : Activity() {
         const val BACK = "back"
         const val RESUME = "resume"
         const val OPEN_LIST = "list:"
+        const val BOOKMARKS = "🔖 Закладки"
+        const val DOWNLOADS = "⤓ Скачанное"
     }
 
     private var future: ListenableFuture<MediaController>? = null
@@ -221,31 +223,19 @@ class PlayerActivity : Activity() {
             put(key(Icon.NEXT) { controller?.seekToNext() }, 1.2f, 68)
             put(forward30, 1f, 56)
         })
+        val big = !prefs.getBoolean("compact", false)
+        deck.visibility = if (big) View.VISIBLE else View.GONE
+        scope.visibility = deck.visibility
         root.addView(row(
-            heart.apply { minimumHeight = dp(44) },
-            button("Слова") { toggleWords() },
-            button("Куда играть") { chooseOutput() },
-        ).apply { getChildAt(0).layoutParams.height = dp(44) })
+            heart,
+            button("Закладка") { bookmark() },
+            button(if (big) "Обложка ▲" else "Обложка ▼") {
+                prefs.edit().putBoolean("compact", big).apply()
+                build()
+            },
+            button("⋯ Ещё") { more() },
+        ).apply { heart.layoutParams.height = dp(46) })
 
-        val ear = Ear.valueOf(prefs.getString("ear", Ear.BOTH.name)!!)
-        val solo = prefs.getBoolean("solo", false)
-        root.addView(row(
-            button(ear.title) {
-                prefs.edit().putString("ear", Ear.entries[(ear.ordinal + 1) % Ear.entries.size].name).apply()
-                build()
-            },
-            button(if (solo) "Не молчать ✓" else "Не молчать ✗") {
-                prefs.edit().putBoolean("solo", !solo).apply()
-                build()
-            },
-            button(skin.name) {
-                val names = Skin.all.map { it.name }.toTypedArray<CharSequence>()
-                AlertDialog.Builder(this).setTitle("Тема").setItems(names) { _, i ->
-                    prefs.edit().putString("theme", Skin.all[i].name).apply()
-                    build()
-                }.show()
-            },
-        ))
         fun tabButton(label: String, id: Int) = button(label) {
             prefs.edit().putInt("tab", id).apply()
             tab = id
@@ -344,9 +334,22 @@ class PlayerActivity : Activity() {
     private fun loadLists() {
         val name = playlist
         if (name == null) {
-            show(Store.names(this).map {
+            show(listOf(
+                Track("🔖 Закладки", "${Store.bookmarks(this).size}", "", folder = OPEN_LIST + BOOKMARKS),
+                Track("⤓ Скачанное", "${Offline.list(this).size}", "", folder = OPEN_LIST + DOWNLOADS),
+            ) + Store.names(this).map {
                 Track(it, "${Store.get(this, it).size} треков", "", folder = OPEN_LIST + it)
             })
+            return
+        }
+        if (name == BOOKMARKS) {
+            show(listOf(Track("⬆ Все списки", "", "", folder = BACK)) + Store.bookmarks(this).map {
+                it.track.copy(subtitle = "${clock(it.position)} · ${it.track.subtitle}")
+            })
+            return
+        }
+        if (name == DOWNLOADS) {
+            show(listOf(Track("⬆ Все списки", "", "", folder = BACK)) + Offline.list(this))
             return
         }
         val items = Store.get(this, name).filter { it.title.contains(query.text, true) }
@@ -361,7 +364,15 @@ class PlayerActivity : Activity() {
 
     private fun open(index: Int) {
         val item = tracks[index]
-        val folder = item.folder ?: return start(item)
+        val folder = item.folder
+        if (folder == null) {
+            // Row 0 is "back", so bookmark number is one less; each keeps its own place.
+            if (tab == LISTS && playlist == BOOKMARKS) {
+                val mark = Store.bookmarks(this).getOrNull(index - 1) ?: return
+                return play(listOf(mark.track), 0, mark.position, null)
+            }
+            return start(item)
+        }
         when {
             folder == RESUME -> playlist?.let { resume(it) }
             folder.startsWith(OPEN_LIST) -> { playlist = folder.removePrefix(OPEN_LIST); load() }
@@ -388,28 +399,43 @@ class PlayerActivity : Activity() {
         if (folder == BACK || folder == RESUME || folder?.startsWith(OPEN_LIST) == true) return
         val all = tracks.filter { it.folder == null }
         val actions = mutableListOf<Pair<String, () -> Unit>>()
-        if (folder == null) {
+        if (folder == null && tab == LISTS && playlist == BOOKMARKS) {
+            val position = tracks.indexOf(item) - 1
+            actions += "Удалить закладку" to {
+                Store.setBookmarks(this, Store.bookmarks(this).filterIndexed { i, _ -> i != position }); load()
+            }
+        } else if (folder == null) {
+            if (Offline.has(this, item.url)) actions += "Удалить с телефона" to { Offline.delete(this, item.url); load() }
+            else if (Offline.canDownload(this, item)) actions += "Скачать на телефон" to { download(listOf(item)) }
             actions += "В избранное" to { Store.add(this, Store.FAVORITES, listOf(item)); toast("Добавлено") }
             actions += "В плейлист…" to { pickList(listOf(item)) }
             actions += "Весь этот список в плейлист…" to { pickList(all) }
             val name = playlist
-            if (tab == LISTS && name != null) actions += "Убрать из списка" to {
+            if (tab == LISTS && name != null && name != DOWNLOADS) actions += "Убрать из списка" to {
                 Store.remove(this, name, item.url); load()
             }
         } else {
-            actions += "Всю папку в плейлист…" to {
-                val context = applicationContext
-                thread {
-                    val result = runCatching { Jellyfin.list(context, folder, "").filter { it.folder == null } }
-                    runOnUiThread {
-                        result.onSuccess { if (it.isEmpty()) toast("В папке нет треков") else pickList(it) }
-                            .onFailure { toast("Jellyfin недоступен: ${it.message}") }
-                    }
-                }
-            }
+            actions += "Всю папку в плейлист…" to { withFolder(folder) { pickList(it) } }
+            actions += "Скачать всю папку" to { withFolder(folder) { download(it) } }
         }
         AlertDialog.Builder(this).setTitle(item.title)
             .setItems(actions.map { it.first }.toTypedArray<CharSequence>()) { _, i -> actions[i].second() }.show()
+    }
+
+    private fun withFolder(folder: String, use: (List<Track>) -> Unit) {
+        val context = applicationContext
+        thread {
+            val result = runCatching { Jellyfin.list(context, folder, "").filter { it.folder == null } }
+            runOnUiThread {
+                result.onSuccess { if (it.isEmpty()) toast("В папке нет треков") else use(it) }
+                    .onFailure { toast("Jellyfin недоступен: ${it.message}") }
+            }
+        }
+    }
+
+    private fun download(items: List<Track>) {
+        val count = Offline.download(this, items)
+        toast(if (count > 0) "Качаю: $count. Смотри «Списки» → «Скачанное»" else "Уже скачано")
     }
 
     private fun pickList(items: List<Track>) {
@@ -435,7 +461,7 @@ class PlayerActivity : Activity() {
 
     private fun deleteList() {
         val name = playlist
-        if (name == null || name == Store.FAVORITES) return toast("Сначала открой свой список")
+        if (name == null || name == Store.FAVORITES || name == BOOKMARKS || name == DOWNLOADS) return toast("Сначала открой свой список")
         AlertDialog.Builder(this).setTitle("Удалить «$name»?")
             .setPositiveButton("Удалить") { _, _ -> Store.delete(this, name); playlist = null; load() }
             .setNegativeButton("Отмена", null).show()
@@ -451,6 +477,75 @@ class PlayerActivity : Activity() {
                 url, radio = meta.extras?.getBoolean("radio") == true, art = meta.extras?.getString("art"))))
         }
         refresh()
+        if (tab == LISTS) load()
+    }
+
+    private fun more() {
+        val prefs = playerPrefs()
+        val ear = Ear.valueOf(prefs.getString("ear", Ear.BOTH.name)!!)
+        val solo = prefs.getBoolean("solo", false)
+        val books = prefs.getBoolean("headsetBook", true)
+        val speed = prefs.getFloat("speed", 1f)
+        val sleepLeft = prefs.getLong("sleepAt", 0) - System.currentTimeMillis()
+        val items = listOf<Pair<String, () -> Unit>>(
+            "Слова песни: ${if (showWords) "показаны" else "скрыты"}" to { toggleWords() },
+            "Куда играть…" to { chooseOutput() },
+            "Звук: ${ear.title}" to {
+                prefs.edit().putString("ear", Ear.entries[(ear.ordinal + 1) % Ear.entries.size].name).apply()
+                more()
+            },
+            "Не молчать из-за других: ${if (solo) "да" else "нет"}" to {
+                prefs.edit().putBoolean("solo", !solo).apply()
+                more()
+            },
+            "Скорость: ${speed}×" to { chooseSpeed() },
+            "Таймер сна: ${if (sleepLeft > 0) "ещё ${sleepLeft / 60_000 + 1} мин" else "выкл"}" to { chooseSleep() },
+            "Кнопки наушника в книгах ±30 с: ${if (books) "да" else "нет"}" to {
+                prefs.edit().putBoolean("headsetBook", !books).apply()
+                more()
+            },
+            "Режим машины" to { startActivity(Intent(this, CarActivity::class.java)) },
+            "Тема: ${skin.name}" to { chooseSkin() },
+        )
+        AlertDialog.Builder(this).setTitle("Ещё")
+            .setItems(items.map { it.first }.toTypedArray<CharSequence>()) { _, i -> items[i].second() }.show()
+    }
+
+    private fun chooseSpeed() {
+        val speeds = listOf(0.75f, 1f, 1.1f, 1.25f, 1.5f, 1.75f, 2f)
+        AlertDialog.Builder(this).setTitle("Скорость")
+            .setItems(speeds.map { "${it}×" }.toTypedArray<CharSequence>()) { _, i ->
+                playerPrefs().edit().putFloat("speed", speeds[i]).apply()
+            }.show()
+    }
+
+    private fun chooseSleep() {
+        val minutes = listOf(0, 10, 20, 30, 45, 60, 90)
+        val names = minutes.map { if (it == 0) "Выключить" else "$it минут" }
+        AlertDialog.Builder(this).setTitle("Остановить через")
+            .setItems(names.toTypedArray<CharSequence>()) { _, i ->
+                val at = if (minutes[i] == 0) 0 else System.currentTimeMillis() + minutes[i] * 60_000L
+                playerPrefs().edit().putLong("sleepAt", at).apply()
+            }.show()
+    }
+
+    private fun chooseSkin() {
+        val names = Skin.all.map { it.name }.toTypedArray<CharSequence>()
+        AlertDialog.Builder(this).setTitle("Тема").setItems(names) { _, i ->
+            playerPrefs().edit().putString("theme", Skin.all[i].name).apply()
+            build()
+        }.show()
+    }
+
+    private fun bookmark() {
+        val c = controller ?: return
+        val item = c.currentMediaItem ?: return toast("Сначала включи что-нибудь")
+        val meta = item.mediaMetadata
+        if (meta.extras?.getBoolean("radio") == true) return toast("В эфире закладки не ставятся")
+        val track = Track(meta.title?.toString() ?: item.mediaId, meta.artist?.toString() ?: "",
+            item.mediaId, art = meta.extras?.getString("art"))
+        Store.setBookmarks(this, listOf(Store.Bookmark(track, c.currentPosition)) + Store.bookmarks(this))
+        toast("Закладка на ${clock(c.currentPosition)}")
         if (tab == LISTS) load()
     }
 
@@ -560,7 +655,7 @@ class PlayerActivity : Activity() {
 
     private fun start(chosen: Track) {
         val playable = tracks.filter { it.folder == null }
-        val name = playlist.takeIf { tab == LISTS }
+        val name = playlist.takeIf { tab == LISTS && it != DOWNLOADS }
         val saved = name?.let { Store.resume(this, it) }
         val position = if (saved?.first == chosen.url) saved.second else Store.position(this, chosen.url)
         play(playable, playable.indexOf(chosen), position, name)
