@@ -9,10 +9,7 @@
             <category android:name="android.intent.category.LAUNCHER" /></intent>
     </queries>
     <application android:label="Enzo-Muzzz" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-        <activity android:name=".MainActivity" android:exported="true">
-            <intent-filter><action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity>
+        <activity android:name=".MainActivity" android:exported="false" />
         <service android:name=".CaptureService" android:foregroundServiceType="mediaProjection" />
         <service android:name=".NotificationDumper" android:exported="true"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
