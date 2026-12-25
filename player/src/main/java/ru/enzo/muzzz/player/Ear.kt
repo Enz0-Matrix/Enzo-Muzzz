@@ -14,6 +14,11 @@ enum class Ear(val title: String) { BOTH("Оба уха"), LEFT("Левое ух
 class EarProcessor : BaseAudioProcessor() {
     @Volatile var ear = Ear.BOTH
 
+    companion object {
+        /** Latest samples, -1..1, for the oscilloscope. */
+        @Volatile var wave = FloatArray(128)
+    }
+
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val supported = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT && inputAudioFormat.channelCount in 1..2
         if (!supported) return AudioProcessor.AudioFormat.NOT_SET
@@ -25,16 +30,20 @@ class EarProcessor : BaseAudioProcessor() {
         val frames = inputBuffer.remaining() / (if (mono) 2 else 4)
         val out = replaceOutputBuffer(frames * 4)
         val target = ear
-        repeat(frames) {
+        val points = FloatArray(128)
+        val step = maxOf(1, frames / points.size)
+        repeat(frames) { i ->
             val l = inputBuffer.short
             val r = if (mono) l else inputBuffer.short
             val mix = ((l + r) / 2).toShort()
+            if (i % step == 0 && i / step < points.size) points[i / step] = mix / 32768f
             when (target) {
                 Ear.BOTH -> out.putShort(l).putShort(r)
                 Ear.LEFT -> out.putShort(mix).putShort(0)
                 Ear.RIGHT -> out.putShort(0).putShort(mix)
             }
         }
+        wave = points
         out.flip()
     }
 }

@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.RippleDrawable
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.Uri
@@ -52,6 +53,7 @@ class PlayerActivity : Activity() {
     private lateinit var play: Button
     private lateinit var query: EditText
     private lateinit var list: ListView
+    private lateinit var scope: Scope
     private val handler = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
@@ -106,6 +108,7 @@ class PlayerActivity : Activity() {
     private fun text(size: Float, color: Int) = TextView(this).apply {
         textSize = size
         setTextColor(color)
+        if (skin.mono) typeface = Typeface.MONOSPACE
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
     }
@@ -114,7 +117,10 @@ class PlayerActivity : Activity() {
         text = label
         isAllCaps = false
         setTextColor(skin.text)
-        backgroundTintList = ColorStateList.valueOf(skin.panel)
+        background = RippleDrawable(ColorStateList.valueOf(skin.accent and 0x55FFFFFF),
+            Plate(skin, resources.displayMetrics.density), null)
+        stateListAnimator = null
+        if (skin.mono) typeface = Typeface.MONOSPACE
         setOnClickListener { action() }
     }
 
@@ -139,7 +145,7 @@ class PlayerActivity : Activity() {
             android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
         window.insetsController?.setSystemBarsAppearance(if (light) bars else 0, bars)
 
-        title = text(20f, skin.accent).apply { typeface = Typeface.DEFAULT_BOLD }
+        title = text(20f, skin.accent).apply { setTypeface(typeface, Typeface.BOLD) }
         info = text(13f, skin.dim)
         time = text(13f, skin.dim).apply { gravity = Gravity.END }
         seek = SeekBar(this).apply {
@@ -163,8 +169,11 @@ class PlayerActivity : Activity() {
                 }
             }
         }
+        if (skin.stripes) root.addView(Stripes(this, skin.accent), ViewGroup.LayoutParams.MATCH_PARENT, dp(8))
         root.addView(title)
         root.addView(info)
+        scope = Scope(this, skin)
+        root.addView(scope, ViewGroup.LayoutParams.MATCH_PARENT, dp(56))
         root.addView(seek)
         root.addView(time)
         root.addView(row(button("⏮") { controller?.seekToPrevious() }, play, button("⏭") { controller?.seekToNext() }))
@@ -183,7 +192,7 @@ class PlayerActivity : Activity() {
                 prefs.edit().putBoolean("solo", !solo).apply()
                 build()
             },
-            button("Тема") {
+            button(skin.name) {
                 prefs.edit().putInt("skin", (prefs.getInt("skin", 0) + 1) % Skin.all.size).apply()
                 build()
             },
@@ -295,7 +304,9 @@ class PlayerActivity : Activity() {
 
     private fun refresh() {
         val c = controller
-        play.text = if (c?.isPlaying == true) "⏸" else "▶"
+        val playing = c?.isPlaying == true
+        play.text = if (playing) "⏸" else "▶"
+        if (scope.active != playing) scope.active = playing
         val meta = c?.mediaMetadata
         title.text = meta?.title ?: "Enzo-Muzzz"
         info.text = meta?.artist ?: "Выбери файл или станцию"
