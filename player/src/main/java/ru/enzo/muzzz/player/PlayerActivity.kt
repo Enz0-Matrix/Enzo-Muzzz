@@ -105,10 +105,12 @@ class PlayerActivity : Activity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+    private fun font() = if (skin.mono) Typeface.MONOSPACE else if (skin.serif) Typeface.SERIF else null
+
     private fun text(size: Float, color: Int) = TextView(this).apply {
         textSize = size
         setTextColor(color)
-        if (skin.mono) typeface = Typeface.MONOSPACE
+        font()?.let { typeface = it }
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
     }
@@ -120,7 +122,7 @@ class PlayerActivity : Activity() {
         background = RippleDrawable(ColorStateList.valueOf(skin.accent and 0x55FFFFFF),
             Plate(skin, resources.displayMetrics.density), null)
         stateListAnimator = null
-        if (skin.mono) typeface = Typeface.MONOSPACE
+        font()?.let { typeface = it }
         setOnClickListener { action() }
     }
 
@@ -132,7 +134,7 @@ class PlayerActivity : Activity() {
     /** The whole screen is rebuilt when the theme or the tab changes. */
     private fun build() {
         val prefs = playerPrefs()
-        skin = Skin.all[prefs.getInt("skin", 0) % Skin.all.size]
+        skin = Skin.all.firstOrNull { it.name == prefs.getString("theme", null) } ?: Skin.all[0]
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(skin.background)
@@ -193,8 +195,11 @@ class PlayerActivity : Activity() {
                 build()
             },
             button(skin.name) {
-                prefs.edit().putInt("skin", (prefs.getInt("skin", 0) + 1) % Skin.all.size).apply()
-                build()
+                val names = Skin.all.map { it.name }.toTypedArray<CharSequence>()
+                AlertDialog.Builder(this).setTitle("Тема").setItems(names) { _, i ->
+                    prefs.edit().putString("theme", Skin.all[i].name).apply()
+                    build()
+                }.show()
             },
             button("Маршрут") {
                 startActivity(Intent().setClassName(packageName, "ru.enzo.muzzz.MainActivity"))
