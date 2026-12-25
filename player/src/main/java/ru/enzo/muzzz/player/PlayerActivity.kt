@@ -77,6 +77,9 @@ class PlayerActivity : Activity() {
     private lateinit var play: Key
     private lateinit var heart: Key
     private lateinit var deck: Deck
+    private lateinit var lyrics: LyricsView
+    private lateinit var library: LinearLayout
+    private lateinit var wordsPanel: LinearLayout
     private lateinit var back30: Key
     private lateinit var forward30: Key
     private lateinit var query: EditText
@@ -224,8 +227,6 @@ class PlayerActivity : Activity() {
             put(forward30, 1f, 56)
         })
         val big = !prefs.getBoolean("compact", false)
-        deck.visibility = if (big) View.VISIBLE else View.GONE
-        scope.visibility = deck.visibility
         root.addView(row(
             heart,
             button("Закладка") { bookmark() },
@@ -236,12 +237,13 @@ class PlayerActivity : Activity() {
             button("⋯ Ещё") { more() },
         ).apply { heart.layoutParams.height = dp(46) })
 
+        library = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun tabButton(label: String, id: Int) = button(label) {
             prefs.edit().putInt("tab", id).apply()
             tab = id
             build()
         }.apply { if (tab == id) setTextColor(skin.accent) }
-        root.addView(row(tabButton("Файлы", FILES), tabButton("Радио", RADIO), tabButton("Сервер", SERVER),
+        library.addView(row(tabButton("Файлы", FILES), tabButton("Радио", RADIO), tabButton("Сервер", SERVER),
             tabButton("Списки", LISTS)))
 
         query = EditText(this).apply {
@@ -251,20 +253,20 @@ class PlayerActivity : Activity() {
             setHintTextColor(skin.dim)
             setOnEditorActionListener { _, _, _ -> find(); true }
         }
-        root.addView(LinearLayout(this).apply {
+        library.addView(LinearLayout(this).apply {
             addView(query, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(button("Найти") { find() })
         })
-        if (tab == RADIO) root.addView(row(
+        if (tab == RADIO) library.addView(row(
             button("Популярные") { query.setText(""); searchRadio() },
             button("+ Ссылка") { addLink() },
         ))
-        if (tab == SERVER) root.addView(row(
+        if (tab == SERVER) library.addView(row(
             button("Войти") { login() },
             button("Выйти") { Jellyfin.logout(this); folders.clear(); load() },
         ))
 
-        if (tab == LISTS) root.addView(row(
+        if (tab == LISTS) library.addView(row(
             button("+ Новый список") { newList(emptyList()) },
             button("Удалить список") { deleteList() },
         ))
@@ -273,7 +275,16 @@ class PlayerActivity : Activity() {
             setOnItemClickListener { _, _, i, _ -> open(i) }
             setOnItemLongClickListener { _, _, i, _ -> menu(tracks[i]); true }
         }
-        root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        library.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(library, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        lyrics = LyricsView(this, skin)
+        wordsPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(button("✕ Закрыть слова") { toggleWords() })
+            addView(lyrics, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+        root.addView(wordsPanel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        showPanels()
         setContentView(root)
         shownUrl = null
         load()
@@ -563,8 +574,17 @@ class PlayerActivity : Activity() {
 
     private fun toggleWords() {
         showWords = !showWords
-        if (showWords && words.isEmpty()) toast("Слов для этого трека нет (их даёт сервер Jellyfin)")
+        showPanels()
         refresh()
+    }
+
+    /** Lyrics take the place of the cover and the lists. */
+    private fun showPanels() {
+        val big = !showWords && !playerPrefs().getBoolean("compact", false)
+        deck.visibility = if (big) View.VISIBLE else View.GONE
+        scope.visibility = deck.visibility
+        library.visibility = if (showWords) View.GONE else View.VISIBLE
+        wordsPanel.visibility = if (showWords) View.VISIBLE else View.GONE
     }
 
     /** Cover and lyrics of the current track, loaded off the main thread. */
@@ -706,9 +726,9 @@ class PlayerActivity : Activity() {
             known -> "${clock(c.currentPosition)} / ${clock(duration)}"
             else -> "эфир"
         }
-        deck.lyrics = if (!showWords || words.isEmpty()) null else {
-            val now = c?.currentPosition ?: 0
-            words.map { it.second } to words.indexOfLast { it.first in 0..now }
+        if (showWords) {
+            lyrics.show(words)
+            lyrics.follow(c?.currentPosition ?: 0, duration)
         }
     }
 

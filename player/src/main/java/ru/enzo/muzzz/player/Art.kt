@@ -165,15 +165,9 @@ class Scope(context: Context, private val skin: Skin) : Animated(context) {
     }
 }
 
-/** Cover art on a turning cog wheel; can show lyrics on top instead. */
+/** Cover art on a turning cog wheel. */
 class Deck(context: Context, private val skin: Skin) : Animated(context) {
     var cover: Bitmap? = null
-        set(value) {
-            field = value
-            invalidate()
-        }
-    /** Lines to show and the index of the current one (-1 when the text is not timed). */
-    var lyrics: Pair<List<String>, Int>? = null
         set(value) {
             field = value
             invalidate()
@@ -181,8 +175,6 @@ class Deck(context: Context, private val skin: Skin) : Animated(context) {
     private var angle = 0f
 
     override fun onDraw(canvas: Canvas) {
-        val text = lyrics
-        if (text != null) return words(canvas, text.first, text.second)
         val cx = width / 2f
         val cy = height / 2f
         val radius = minOf(width, height) / 2f - 2 * d
@@ -236,20 +228,6 @@ class Deck(context: Context, private val skin: Skin) : Animated(context) {
         paint.strokeWidth = 2 * d
         paint.color = skin.edge
         canvas.drawPath(path, paint)
-    }
-
-    private fun words(canvas: Canvas, lines: List<String>, current: Int) {
-        paint.style = Paint.Style.FILL
-        paint.textAlign = Paint.Align.CENTER
-        paint.textSize = 16 * d
-        val step = 24 * d
-        val fit = (height / step).toInt()
-        val first = (current - fit / 2).coerceIn(0, maxOf(0, lines.size - fit))
-        lines.drop(first).take(fit).forEachIndexed { i, line ->
-            paint.color = if (first + i == current) skin.accent else skin.text
-            val chars = paint.breakText(line, true, width - 8 * d, null)
-            canvas.drawText(line.take(chars), width / 2f, step * (i + 0.75f), paint)
-        }
     }
 }
 

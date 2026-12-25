@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.media3.common.Player
@@ -13,7 +14,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 
-/** Four huge keys and a title, nothing to aim at. The screen stays on. */
+/** Four huge keys and a title, nothing to aim at. */
 class CarActivity : Activity() {
     private var future: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -26,7 +27,7 @@ class CarActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        keepOn(playerPrefs().getBoolean("carScreenOn", true))
         val skin = currentSkin(this)
         window.decorView.setBackgroundColor(skin.background)
         title = TextView(this).apply {
@@ -51,12 +52,37 @@ class CarActivity : Activity() {
             background = Backdrop(skin)
             fitsSystemWindows = true
             setPadding(16, 16, 16, 16)
+            val bar = LinearLayout(this@CarActivity)
+            fun small(label: String, action: (Button) -> Unit) = Button(this@CarActivity).apply {
+                text = label
+                isAllCaps = false
+                textSize = 16f
+                setTextColor(skin.text)
+                background = Plate(skin, resources.displayMetrics.density)
+                stateListAnimator = null
+                setOnClickListener { action(this) }
+                bar.addView(this, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            fun screenLabel(on: Boolean) = if (on) "Экран не гаснет ✓" else "Экран не гаснет ✗"
+            small("← Обычный вид") { finish() }
+            small(screenLabel(playerPrefs().getBoolean("carScreenOn", true))) {
+                val on = !playerPrefs().getBoolean("carScreenOn", true)
+                playerPrefs().edit().putBoolean("carScreenOn", on).apply()
+                keepOn(on)
+                it.text = screenLabel(on)
+            }
+            addView(bar)
             addView(title)
             val half = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             addView(row(play, key(Icon.NEXT) { it.seekToNext() }), half)
             addView(row(key(Icon.BACK30) { it.seekTo(maxOf(0, it.currentPosition - 30_000)) },
                 key(Icon.PREV) { it.seekToPrevious() }), LinearLayout.LayoutParams(half))
         })
+    }
+
+    private fun keepOn(on: Boolean) {
+        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     override fun onStart() {
