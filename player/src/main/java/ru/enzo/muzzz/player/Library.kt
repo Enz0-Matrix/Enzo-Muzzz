@@ -10,7 +10,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-data class Track(val title: String, val subtitle: String, val url: String, val radio: Boolean = false)
+data class Track(val title: String, val subtitle: String, val url: String, val radio: Boolean = false,
+                 val folder: String? = null)
 
 object Library {
     /** Audio files of the phone, grouped by folder. */
@@ -31,21 +32,38 @@ object Library {
         return result
     }
 
-    /** Stations from the open catalogue radio-browser.info. Blocking. */
+    /** Works without the catalogue. */
+    val builtIn = listOf(
+        Track("Radio Paradise", "встроенная", "https://stream.radioparadise.com/mp3-192", radio = true),
+        Track("SomaFM Groove Salad", "встроенная", "https://ice1.somafm.com/groovesalad-128-mp3", radio = true),
+    )
+
+    private val mirrors = listOf("de1", "de2", "fi1", "nl1", "at1", "all")
+
+    /** Stations from the open catalogue radio-browser.info; tries its servers in turn. Blocking. */
     fun searchRadio(query: String): List<Track> {
         val params = "hidebroken=true&limit=60&order=clickcount&reverse=true" +
-            "&name=" + URLEncoder.encode(query, "UTF-8") + if (query.isBlank()) "&countrycode=RU" else ""
-        val http = URL("https://all.api.radio-browser.info/json/stations/search?$params")
-            .openConnection() as HttpURLConnection
-        http.connectTimeout = 10_000
-        http.readTimeout = 10_000
-        http.setRequestProperty("User-Agent", "audio-player/0.2")
-        val array = JSONArray(http.inputStream.bufferedReader().use { it.readText() })
-        return (0 until array.length()).map { array.getJSONObject(it) }.map {
-            Track(it.getString("name").trim(),
-                "${it.optString("codec")} ${it.optInt("bitrate")} кбит/с",
-                it.optString("url_resolved").ifBlank { it.getString("url") }, radio = true)
+            if (query.isBlank()) "&countrycode=RU" else "&name=" + URLEncoder.encode(query, "UTF-8")
+        var failure: Exception? = null
+        for (mirror in mirrors) {
+            try {
+                val http = URL("https://$mirror.api.radio-browser.info/json/stations/search?$params")
+                    .openConnection() as HttpURLConnection
+                http.connectTimeout = 5_000
+                http.readTimeout = 10_000
+                http.setRequestProperty("User-Agent", "audio-player/0.5")
+                val array = JSONArray(http.inputStream.bufferedReader().use { it.readText() })
+                if (array.length() == 0 && query.isBlank()) continue
+                return (0 until array.length()).map { array.getJSONObject(it) }.map {
+                    Track(it.getString("name").trim(),
+                        "${it.optString("codec")} ${it.optInt("bitrate")} кбит/с",
+                        it.optString("url_resolved").ifBlank { it.getString("url") }, radio = true)
+                }
+            } catch (e: Exception) {
+                failure = e
+            }
         }
+        throw failure ?: IllegalStateException("пустой ответ")
     }
 
     fun favorites(context: Context): List<Track> {

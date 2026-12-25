@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -39,10 +40,18 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlin.concurrent.thread
 
 class PlayerActivity : Activity() {
+    private companion object {
+        const val FILES = 0
+        const val RADIO = 1
+        const val SERVER = 2
+        const val BACK = "back"
+    }
+
     private var future: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private lateinit var skin: Skin
-    private var radioTab = false
+    private var tab = FILES
+    private val folders = mutableListOf<String>()
     private var tracks = listOf<Track>()
     private var request = 0
 
@@ -72,7 +81,7 @@ class PlayerActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        radioTab = playerPrefs().getBoolean("radioTab", false)
+        tab = playerPrefs().getInt("tab", FILES)
         build()
         requestPermissions(arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.POST_NOTIFICATIONS), 1)
     }
@@ -100,7 +109,7 @@ class PlayerActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
-        if (!radioTab) load()
+        if (tab == FILES) load()
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -205,31 +214,35 @@ class PlayerActivity : Activity() {
                 startActivity(Intent().setClassName(packageName, "ru.enzo.muzzz.MainActivity"))
             },
         ))
-        fun tab(label: String, radio: Boolean) = button(label) {
-            prefs.edit().putBoolean("radioTab", radio).apply()
-            radioTab = radio
+        fun tabButton(label: String, id: Int) = button(label) {
+            prefs.edit().putInt("tab", id).apply()
+            tab = id
             build()
-        }.apply { if (radioTab == radio) setTextColor(skin.accent) }
-        root.addView(row(tab("Файлы", false), tab("Радио", true)))
+        }.apply { if (tab == id) setTextColor(skin.accent) }
+        root.addView(row(tabButton("Файлы", FILES), tabButton("Радио", RADIO), tabButton("Jellyfin", SERVER)))
 
         query = EditText(this).apply {
-            hint = if (radioTab) "Название станции" else "Поиск по файлам"
+            hint = if (tab == RADIO) "Название станции" else "Поиск"
             setSingleLine()
             setTextColor(skin.text)
             setHintTextColor(skin.dim)
-            setOnEditorActionListener { _, _, _ -> if (radioTab) searchRadio() else load(); true }
+            setOnEditorActionListener { _, _, _ -> find(); true }
         }
         root.addView(LinearLayout(this).apply {
             addView(query, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(button("Найти") { if (radioTab) searchRadio() else load() })
+            addView(button("Найти") { find() })
         })
-        if (radioTab) root.addView(row(
-            button("★ Избранное") { request++; show(Library.favorites(this)) },
+        if (tab == RADIO) root.addView(row(
+            button("★ Избранное") { request++; show(Library.favorites(this) + Library.builtIn) },
             button("+ Ссылка") { addLink() },
+        ))
+        if (tab == SERVER) root.addView(row(
+            button("Войти") { login() },
+            button("Выйти") { Jellyfin.logout(this); folders.clear(); load() },
         ))
 
         list = ListView(this).apply {
-            setOnItemClickListener { _, _, i, _ -> start(i) }
+            setOnItemClickListener { _, _, i, _ -> open(i) }
             setOnItemLongClickListener { _, _, i, _ ->
                 val t = tracks[i]
                 if (t.radio) toast(if (Library.toggleFavorite(context, t)) "Добавлено в избранное" else "Убрано из избранного")
@@ -242,34 +255,90 @@ class PlayerActivity : Activity() {
         refresh()
     }
 
+    private fun find() = if (tab == RADIO) searchRadio() else load()
+
     private fun load() {
         request++
-        if (radioTab) {
-            val favorites = Library.favorites(this)
-            if (favorites.isEmpty()) searchRadio() else show(favorites)
-            return
-        }
-        if (checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) return
-        val id = request
-        val text = query.text.toString()
-        thread {
-            val found = Library.files(this).filter {
-                it.title.contains(text, true) || it.subtitle.contains(text, true)
+        when (tab) {
+            RADIO -> {
+                val own = Library.favorites(this)
+                if (own.isEmpty()) searchRadio() else show(own + Library.builtIn)
             }
-            runOnUiThread { if (id == request) show(found) }
+            SERVER -> loadServer()
+            else -> {
+                if (checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+                val text = query.text.toString()
+                background({
+                    Library.files(this).filter { it.title.contains(text, true) || it.subtitle.contains(text, true) }
+                }, "Файлы недоступны")
+            }
         }
     }
 
-    private fun searchRadio() {
-        val id = ++request
+    private fun loadServer() {
+        if (Jellyfin.server(this) == null) {
+            show(emptyList())
+            info.text = "Нажми «Войти», чтобы подключить Jellyfin"
+            return
+        }
+        val folder = folders.lastOrNull()
         val text = query.text.toString()
+        val back = if (folder == null) emptyList() else listOf(Track("⬆ Назад", "", "", folder = BACK))
+        background({ back + Jellyfin.list(this, folder, text) }, "Jellyfin недоступен")
+    }
+
+    private fun searchRadio() {
+        request++
+        val text = query.text.toString()
+        background({ Library.searchRadio(text) }, "Каталог радио недоступен", Library.builtIn)
+    }
+
+    /** Loads a list off the main thread; a newer request wins. */
+    private fun background(work: () -> List<Track>, failed: String, fallback: List<Track> = emptyList()) {
+        val id = request
         thread {
-            val found = runCatching { Library.searchRadio(text) }
+            val result = runCatching(work)
             runOnUiThread {
                 if (id != request) return@runOnUiThread
-                found.onSuccess { show(it) }.onFailure { toast("Каталог радио недоступен: ${it.message}") }
+                result.onSuccess { show(it) }.onFailure {
+                    show(fallback)
+                    toast("$failed: ${it.message}")
+                }
             }
         }
+    }
+
+    private fun open(index: Int) {
+        val item = tracks[index]
+        if (item.folder == null) return start(item)
+        if (item.folder == BACK) folders.removeLastOrNull() else folders.add(item.folder)
+        query.setText("")
+        load()
+    }
+
+    private fun login() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), 0, dp(20), 0) }
+        fun field(label: String, value: String, type: Int) = EditText(this).apply {
+            hint = label
+            setText(value)
+            inputType = type
+            box.addView(this)
+        }
+        val address = field("Адрес сервера", Jellyfin.server(this) ?: "",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        val user = field("Имя пользователя", "", InputType.TYPE_CLASS_TEXT)
+        val password = field("Пароль", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        AlertDialog.Builder(this).setTitle("Jellyfin").setView(box)
+            .setPositiveButton("Войти") { _, _ ->
+                val values = Triple(address.text.toString(), user.text.toString(), password.text.toString())
+                folders.clear()
+                request++
+                background({
+                    Jellyfin.login(this, values.first, values.second, values.third)
+                    Jellyfin.list(this, null, "")
+                }, "Не удалось войти")
+            }
+            .setNegativeButton("Отмена", null).show()
     }
 
     private fun show(items: List<Track>) {
@@ -285,7 +354,7 @@ class PlayerActivity : Activity() {
                     addView(text(16f, skin.text))
                     addView(text(12f, skin.dim))
                 }
-                val current = controller?.currentMediaItem?.mediaId == items[i].url
+                val current = items[i].folder == null && controller?.currentMediaItem?.mediaId == items[i].url
                 (view.getChildAt(0) as TextView).apply {
                     text = items[i].title
                     setTextColor(if (current) skin.accent else skin.text)
@@ -296,13 +365,14 @@ class PlayerActivity : Activity() {
         }
     }
 
-    private fun start(index: Int) {
+    private fun start(chosen: Track) {
         val c = controller ?: return
-        val items = tracks.map {
+        val playable = tracks.filter { it.folder == null }
+        val items = playable.map {
             MediaItem.Builder().setMediaId(it.url).setUri(Uri.parse(it.url)).setMediaMetadata(
                 MediaMetadata.Builder().setTitle(it.title).setArtist(it.subtitle).build()).build()
         }
-        c.setMediaItems(items, index, C.TIME_UNSET)
+        c.setMediaItems(items, playable.indexOf(chosen), C.TIME_UNSET)
         c.prepare()
         c.play()
     }
@@ -348,7 +418,7 @@ class PlayerActivity : Activity() {
                         Library.toggleFavorite(this, Track(Uri.parse(url).host ?: url, url, url, radio = true))
                     }
                     request++
-                    show(Library.favorites(this))
+                    show(Library.favorites(this) + Library.builtIn)
                 }
             }
             .setNegativeButton("Отмена", null).show()

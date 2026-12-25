@@ -12,6 +12,10 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -50,7 +54,15 @@ class PlaybackService : MediaSessionService() {
                                         enableAudioTrackPlaybackParams: Boolean): AudioSink =
                 DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(ear)).build()
         }
+        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+        val source = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http)) { spec ->
+            val server = Jellyfin.server(this)
+            if (server != null && spec.uri.toString().startsWith("$server/"))
+                spec.withAdditionalHeaders(mapOf("Authorization" to Jellyfin.authorization(this)))
+            else spec
+        }
         player = ExoPlayer.Builder(this, factory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(source))
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
