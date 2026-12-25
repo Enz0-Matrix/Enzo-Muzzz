@@ -7,10 +7,13 @@ import android.content.SharedPreferences
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -47,6 +50,43 @@ class PlaybackService : MediaSessionService() {
             Futures.immediateFuture(mediaItems.map { it.buildUpon().setUri(it.mediaId).build() }.toMutableList())
     }
 
+    private val handler = Handler(Looper.getMainLooper())
+    private val saver = object : Runnable {
+        override fun run() {
+            save()
+            handler.postDelayed(this, 5_000)
+        }
+    }
+
+    private val progress = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            handler.removeCallbacks(saver)
+            if (isPlaying) handler.postDelayed(saver, 5_000) else save()
+        }
+
+        override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+            val item = old.mediaItem ?: return
+            if (item.mediaId == new.mediaItem?.mediaId) return
+            // A finished track starts over next time.
+            val finished = reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION
+            remember(item, if (finished) 0 else old.positionMs, if (finished) Long.MAX_VALUE else durations[item.mediaId] ?: 0)
+        }
+    }
+    private val durations = mutableMapOf<String, Long>()
+
+    private fun save() {
+        val item = player.currentMediaItem ?: return
+        if (player.playbackState == Player.STATE_IDLE) return
+        if (player.duration > 0) durations[item.mediaId] = player.duration
+        remember(item, player.currentPosition, durations[item.mediaId] ?: 0)
+    }
+
+    private fun remember(item: MediaItem, position: Long, duration: Long) {
+        val extras = item.mediaMetadata.extras ?: return
+        if (extras.getBoolean("radio")) return
+        Store.remember(this, extras.getString("queue"), item.mediaId, position, duration)
+    }
+
     override fun onCreate() {
         super.onCreate()
         val factory = object : DefaultRenderersFactory(this) {
@@ -70,6 +110,7 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE)
         session = MediaSession.Builder(this, player).setSessionActivity(open).setCallback(callback).build()
         apply(null)
+        player.addListener(progress)
         playerPrefs().registerOnSharedPreferenceChangeListener(listener)
         getSystemService(AudioManager::class.java).registerAudioDeviceCallback(devices, null)
     }
@@ -101,6 +142,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        save()
+        handler.removeCallbacks(saver)
         playerPrefs().unregisterOnSharedPreferenceChangeListener(listener)
         getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(devices)
         session?.release()

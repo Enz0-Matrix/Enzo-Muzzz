@@ -21,6 +21,10 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import rikka.shizuku.Shizuku
+import ru.enzo.muzzz.player.Backdrop
+import ru.enzo.muzzz.player.Plate
+import ru.enzo.muzzz.player.currentSkin
+import ru.enzo.muzzz.player.modeSwitch
 
 /** Test bench for stage 1; the AIMP-like UI comes with the player. */
 class MainActivity : Activity() {
@@ -49,13 +53,22 @@ class MainActivity : Activity() {
         selected += prefs.getStringSet("apps", emptySet())!!
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32) }
         root.fitsSystemWindows = true
-        status = TextView(this)
+        val skin = currentSkin(this)
+        root.background = Backdrop(skin)
+        window.decorView.setBackgroundColor(skin.background)
+        root.addView(modeSwitch(this, skin, routing = true) { finish() })
+        status = TextView(this).apply { setTextColor(skin.accent) }
         spinner = Spinner(this)
         root.addView(status)
-        root.addView(TextView(this).apply { text = "Наушник:" })
+        root.addView(TextView(this).apply { text = "Наушник:"; setTextColor(skin.text) })
         root.addView(spinner)
         fun button(title: String, action: () -> Unit) =
-            root.addView(Button(this).apply { text = title; setOnClickListener { action() } })
+            root.addView(Button(this).apply {
+                text = title
+                setTextColor(skin.text)
+                background = Plate(skin, resources.displayMetrics.density)
+                setOnClickListener { action() }
+            })
         button("А: направить в наушник") { routeDirect() }
         button("Б: перехват в наушник") { startProjection() }
         button("Не приглушать остальное (вкл. для выбранных)") { focus("ignore") }
@@ -67,7 +80,7 @@ class MainActivity : Activity() {
             startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
                 .putExtra(Intent.EXTRA_TEXT, Log.read(this).takeLast(60_000)), "Лог"))
         }
-        root.addView(TextView(this).apply { text = "Что отправлять в наушник:" })
+        root.addView(TextView(this).apply { text = "Что отправлять в наушник:"; setTextColor(skin.text) })
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         packageManager.queryIntentActivities(launcher, 0)
             .map { it.activityInfo.packageName to it.loadLabel(packageManager).toString() }
@@ -75,6 +88,8 @@ class MainActivity : Activity() {
             .forEach { (pkg, label) ->
                 root.addView(CheckBox(this).apply {
                     text = label
+                    setTextColor(skin.text)
+                    buttonTintList = android.content.res.ColorStateList.valueOf(skin.accent)
                     isChecked = pkg in selected
                     setOnCheckedChangeListener { _, on ->
                         if (on) selected += pkg else selected -= pkg
@@ -92,8 +107,15 @@ class MainActivity : Activity() {
         super.onResume()
         devices = getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             .filter { it.type != AudioDeviceInfo.TYPE_TELEPHONY }
-        spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item,
-            devices.map { "${it.productName} (тип ${it.type})" })
+        val skin = currentSkin(this)
+        spinner.setPopupBackgroundDrawable(android.graphics.drawable.ColorDrawable(skin.panel))
+        spinner.adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item,
+            devices.map { "${it.productName} (тип ${it.type})" }) {
+            override fun getView(position: Int, view: View?, parent: android.view.ViewGroup) =
+                super.getView(position, view, parent).also { (it as TextView).setTextColor(skin.text) }
+            override fun getDropDownView(position: Int, view: View?, parent: android.view.ViewGroup) =
+                super.getDropDownView(position, view, parent).also { (it as TextView).setTextColor(skin.text) }
+        }
         val bt = devices.indexOfFirst { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
             it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
         if (bt >= 0) spinner.setSelection(bt)

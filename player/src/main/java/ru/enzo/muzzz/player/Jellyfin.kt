@@ -17,7 +17,7 @@ object Jellyfin {
         val device = prefs.getString("jfDevice", null) ?: UUID.randomUUID().toString()
             .also { prefs.edit().putString("jfDevice", it).apply() }
         val token = prefs.getString("jfToken", null)?.let { ", Token=\"$it\"" } ?: ""
-        return "MediaBrowser Client=\"Enzo-Muzzz\", Device=\"Android\", DeviceId=\"$device\", Version=\"0.5\"$token"
+        return "MediaBrowser Client=\"Enzo-Muzzz\", Device=\"Android\", DeviceId=\"$device\", Version=\"0.6\"$token"
     }
 
     fun login(c: Context, address: String, user: String, password: String) {
@@ -52,10 +52,21 @@ object Jellyfin {
             val by = it.optString("AlbumArtist").ifBlank { it.optString("Album") }
             when {
                 it.optBoolean("IsFolder") -> Track("📁 $name", by, "", folder = id)
-                type == "Audio" || type == "AudioBook" -> Track(name, by, "$base/Audio/$id/stream?static=true")
+                type == "Audio" || type == "AudioBook" -> Track(name, by, "$base/Audio/$id/stream?static=true",
+                    art = "$base/Items/$id/Images/Primary?maxWidth=600")
                 else -> null
             }
         }
+    }
+
+    /** Lyrics the server has for a track: start in ms (-1 if not timed) and line. */
+    fun lyrics(c: Context, trackUrl: String): List<Pair<Long, String>> {
+        val base = server(c) ?: return emptyList()
+        if (!trackUrl.startsWith("$base/Audio/")) return emptyList()
+        val id = trackUrl.removePrefix("$base/Audio/").substringBefore('/')
+        val lines = request(c, "$base/Audio/$id/Lyrics", null).getJSONArray("Lyrics")
+        return (0 until lines.length()).map { lines.getJSONObject(it) }
+            .map { (if (it.has("Start")) it.getLong("Start") / 10_000 else -1L) to it.optString("Text") }
     }
 
     private fun request(c: Context, url: String, body: String?): JSONObject {

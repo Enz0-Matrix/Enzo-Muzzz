@@ -4,9 +4,12 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.RippleDrawable
@@ -18,6 +21,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.text.TextUtils
+import android.util.Size
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -37,6 +41,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import java.net.URL
 import kotlin.concurrent.thread
 
 class PlayerActivity : Activity() {
@@ -44,7 +49,10 @@ class PlayerActivity : Activity() {
         const val FILES = 0
         const val RADIO = 1
         const val SERVER = 2
+        const val LISTS = 3
         const val BACK = "back"
+        const val RESUME = "resume"
+        const val OPEN_LIST = "list:"
     }
 
     private var future: ListenableFuture<MediaController>? = null
@@ -53,13 +61,22 @@ class PlayerActivity : Activity() {
     private var tab = FILES
     private val folders = mutableListOf<String>()
     private var tracks = listOf<Track>()
+    private var playlist: String? = null
+    private var shownUrl: String? = null
+    private var cover: Bitmap? = null
+    private var words = listOf<Pair<Long, String>>()
+    private var showWords = false
     private var request = 0
 
     private lateinit var title: TextView
     private lateinit var info: TextView
     private lateinit var seek: SeekBar
     private lateinit var time: TextView
-    private lateinit var play: Button
+    private lateinit var play: Key
+    private lateinit var heart: Key
+    private lateinit var deck: Deck
+    private lateinit var back30: Key
+    private lateinit var forward30: Key
     private lateinit var query: EditText
     private lateinit var list: ListView
     private lateinit var scope: Scope
@@ -143,10 +160,10 @@ class PlayerActivity : Activity() {
     /** The whole screen is rebuilt when the theme or the tab changes. */
     private fun build() {
         val prefs = playerPrefs()
-        skin = Skin.all.firstOrNull { it.name == prefs.getString("theme", null) } ?: Skin.all[0]
+        skin = currentSkin(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(skin.background)
+            background = Backdrop(skin)
             setPadding(dp(12), dp(8), dp(12), 0)
             fitsSystemWindows = true
         }
@@ -172,34 +189,52 @@ class PlayerActivity : Activity() {
                 }
             })
         }
-        play = button("▶") {
-            controller?.let {
-                if (it.isPlaying) it.pause() else {
-                    if (it.playbackState == Player.STATE_IDLE) it.prepare()
-                    it.play()
-                }
-            }
-        }
+        root.addView(modeSwitch(this, skin, routing = false) {
+            startActivity(Intent().setClassName(packageName, "ru.enzo.muzzz.MainActivity"))
+        })
         if (skin.stripes) root.addView(Stripes(this, skin.accent), ViewGroup.LayoutParams.MATCH_PARENT, dp(8))
         root.addView(title)
         root.addView(info)
+        deck = Deck(this, skin).apply {
+            cover = this@PlayerActivity.cover
+            setOnClickListener { toggleWords() }
+        }
+        root.addView(deck, ViewGroup.LayoutParams.MATCH_PARENT, dp(if (resources.configuration.screenHeightDp > 800) 190 else 150))
         scope = Scope(this, skin)
-        root.addView(scope, ViewGroup.LayoutParams.MATCH_PARENT, dp(56))
+        root.addView(scope, ViewGroup.LayoutParams.MATCH_PARENT, dp(36))
         root.addView(seek)
         root.addView(time)
-        root.addView(row(button("⏮") { controller?.seekToPrevious() }, play, button("⏭") { controller?.seekToNext() }))
+
+        fun key(icon: Icon, round: Boolean = false, action: () -> Unit) =
+            Key(this, skin, icon, round).apply { setOnClickListener { action() } }
+        back30 = key(Icon.BACK30) { controller?.let { it.seekTo(maxOf(0, it.currentPosition - 30_000)) } }
+        forward30 = key(Icon.FORWARD30) { controller?.let { it.seekTo(it.currentPosition + 30_000) } }
+        play = key(Icon.PLAY, round = true) { playPause() }
+        heart = key(Icon.HEART) { favorite() }
+        root.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            fun put(v: View, weight: Float, height: Int) =
+                addView(v, LinearLayout.LayoutParams(0, dp(height), weight))
+            put(back30, 1f, 56)
+            put(key(Icon.PREV) { controller?.seekToPrevious() }, 1.2f, 68)
+            put(play, 1.7f, 92)
+            put(key(Icon.NEXT) { controller?.seekToNext() }, 1.2f, 68)
+            put(forward30, 1f, 56)
+        })
+        root.addView(row(
+            heart.apply { minimumHeight = dp(44) },
+            button("Слова") { toggleWords() },
+            button("Куда играть") { chooseOutput() },
+        ).apply { getChildAt(0).layoutParams.height = dp(44) })
 
         val ear = Ear.valueOf(prefs.getString("ear", Ear.BOTH.name)!!)
+        val solo = prefs.getBoolean("solo", false)
         root.addView(row(
             button(ear.title) {
                 prefs.edit().putString("ear", Ear.entries[(ear.ordinal + 1) % Ear.entries.size].name).apply()
                 build()
             },
-            button("Куда играть") { chooseOutput() },
-        ))
-        val solo = prefs.getBoolean("solo", false)
-        root.addView(row(
-            button(if (solo) "Не замолкать: да" else "Не замолкать: нет") {
+            button(if (solo) "Не молчать ✓" else "Не молчать ✗") {
                 prefs.edit().putBoolean("solo", !solo).apply()
                 build()
             },
@@ -210,16 +245,14 @@ class PlayerActivity : Activity() {
                     build()
                 }.show()
             },
-            button("Маршрут") {
-                startActivity(Intent().setClassName(packageName, "ru.enzo.muzzz.MainActivity"))
-            },
         ))
         fun tabButton(label: String, id: Int) = button(label) {
             prefs.edit().putInt("tab", id).apply()
             tab = id
             build()
         }.apply { if (tab == id) setTextColor(skin.accent) }
-        root.addView(row(tabButton("Файлы", FILES), tabButton("Радио", RADIO), tabButton("Jellyfin", SERVER)))
+        root.addView(row(tabButton("Файлы", FILES), tabButton("Радио", RADIO), tabButton("Сервер", SERVER),
+            tabButton("Списки", LISTS)))
 
         query = EditText(this).apply {
             hint = if (tab == RADIO) "Название станции" else "Поиск"
@@ -233,7 +266,7 @@ class PlayerActivity : Activity() {
             addView(button("Найти") { find() })
         })
         if (tab == RADIO) root.addView(row(
-            button("★ Избранное") { request++; show(Library.favorites(this) + Library.builtIn) },
+            button("Популярные") { query.setText(""); searchRadio() },
             button("+ Ссылка") { addLink() },
         ))
         if (tab == SERVER) root.addView(row(
@@ -241,16 +274,18 @@ class PlayerActivity : Activity() {
             button("Выйти") { Jellyfin.logout(this); folders.clear(); load() },
         ))
 
+        if (tab == LISTS) root.addView(row(
+            button("+ Новый список") { newList(emptyList()) },
+            button("Удалить список") { deleteList() },
+        ))
+
         list = ListView(this).apply {
             setOnItemClickListener { _, _, i, _ -> open(i) }
-            setOnItemLongClickListener { _, _, i, _ ->
-                val t = tracks[i]
-                if (t.radio) toast(if (Library.toggleFavorite(context, t)) "Добавлено в избранное" else "Убрано из избранного")
-                t.radio
-            }
+            setOnItemLongClickListener { _, _, i, _ -> menu(tracks[i]); true }
         }
         root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
+        shownUrl = null
         load()
         refresh()
     }
@@ -260,10 +295,8 @@ class PlayerActivity : Activity() {
     private fun load() {
         request++
         when (tab) {
-            RADIO -> {
-                val own = Library.favorites(this)
-                if (own.isEmpty()) searchRadio() else show(own + Library.builtIn)
-            }
+            RADIO -> searchRadio()
+            LISTS -> loadLists()
             SERVER -> loadServer()
             else -> {
                 if (checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) return
@@ -308,12 +341,172 @@ class PlayerActivity : Activity() {
         }
     }
 
+    private fun loadLists() {
+        val name = playlist
+        if (name == null) {
+            show(Store.names(this).map {
+                Track(it, "${Store.get(this, it).size} треков", "", folder = OPEN_LIST + it)
+            })
+            return
+        }
+        val items = Store.get(this, name).filter { it.title.contains(query.text, true) }
+        val head = mutableListOf(Track("⬆ Все списки", name, "", folder = BACK))
+        Store.resume(this, name)?.let { (url, position) ->
+            items.firstOrNull { it.url == url }?.let {
+                head += Track("▶ Продолжить: ${it.title}", clock(position), "", folder = RESUME)
+            }
+        }
+        show(head + items)
+    }
+
     private fun open(index: Int) {
         val item = tracks[index]
-        if (item.folder == null) return start(item)
-        if (item.folder == BACK) folders.removeLastOrNull() else folders.add(item.folder)
-        query.setText("")
-        load()
+        val folder = item.folder ?: return start(item)
+        when {
+            folder == RESUME -> playlist?.let { resume(it) }
+            folder.startsWith(OPEN_LIST) -> { playlist = folder.removePrefix(OPEN_LIST); load() }
+            else -> {
+                if (folder != BACK) folders.add(folder)
+                else if (tab == LISTS) playlist = null
+                else folders.removeLastOrNull()
+                query.setText("")
+                load()
+            }
+        }
+    }
+
+    private fun resume(name: String) {
+        val (url, position) = Store.resume(this, name) ?: return
+        val items = Store.get(this, name)
+        val index = items.indexOfFirst { it.url == url }
+        if (index >= 0) play(items, index, position, name)
+    }
+
+    /** Long press: favorites and playlists. */
+    private fun menu(item: Track) {
+        val folder = item.folder
+        if (folder == BACK || folder == RESUME || folder?.startsWith(OPEN_LIST) == true) return
+        val all = tracks.filter { it.folder == null }
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        if (folder == null) {
+            actions += "В избранное" to { Store.add(this, Store.FAVORITES, listOf(item)); toast("Добавлено") }
+            actions += "В плейлист…" to { pickList(listOf(item)) }
+            actions += "Весь этот список в плейлист…" to { pickList(all) }
+            val name = playlist
+            if (tab == LISTS && name != null) actions += "Убрать из списка" to {
+                Store.remove(this, name, item.url); load()
+            }
+        } else {
+            actions += "Всю папку в плейлист…" to {
+                val context = applicationContext
+                thread {
+                    val result = runCatching { Jellyfin.list(context, folder, "").filter { it.folder == null } }
+                    runOnUiThread {
+                        result.onSuccess { if (it.isEmpty()) toast("В папке нет треков") else pickList(it) }
+                            .onFailure { toast("Jellyfin недоступен: ${it.message}") }
+                    }
+                }
+            }
+        }
+        AlertDialog.Builder(this).setTitle(item.title)
+            .setItems(actions.map { it.first }.toTypedArray<CharSequence>()) { _, i -> actions[i].second() }.show()
+    }
+
+    private fun pickList(items: List<Track>) {
+        val names = Store.names(this) + "+ Новый список"
+        AlertDialog.Builder(this).setTitle("Куда добавить")
+            .setItems(names.toTypedArray<CharSequence>()) { _, i ->
+                if (i == names.lastIndex) newList(items) else { Store.add(this, names[i], items); toast("Добавлено") }
+            }.show()
+    }
+
+    private fun newList(items: List<Track>) {
+        val input = EditText(this).apply { hint = "Название" }
+        AlertDialog.Builder(this).setTitle("Новый список").setView(input)
+            .setPositiveButton("Создать") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isNotEmpty()) {
+                    Store.add(this, name, items)
+                    if (tab == LISTS) load()
+                }
+            }
+            .setNegativeButton("Отмена", null).show()
+    }
+
+    private fun deleteList() {
+        val name = playlist
+        if (name == null || name == Store.FAVORITES) return toast("Сначала открой свой список")
+        AlertDialog.Builder(this).setTitle("Удалить «$name»?")
+            .setPositiveButton("Удалить") { _, _ -> Store.delete(this, name); playlist = null; load() }
+            .setNegativeButton("Отмена", null).show()
+    }
+
+    private fun favorite() {
+        val item = controller?.currentMediaItem ?: return
+        val url = item.mediaId
+        if (Store.isFavorite(this, url)) Store.remove(this, Store.FAVORITES, url)
+        else {
+            val meta = item.mediaMetadata
+            Store.add(this, Store.FAVORITES, listOf(Track(meta.title?.toString() ?: url, meta.artist?.toString() ?: "",
+                url, radio = meta.extras?.getBoolean("radio") == true, art = meta.extras?.getString("art"))))
+        }
+        refresh()
+        if (tab == LISTS) load()
+    }
+
+    private fun playPause() {
+        val c = controller ?: return
+        if (c.isPlaying) return c.pause()
+        if (c.currentMediaItem == null) {
+            // Nothing queued after a restart: continue the last playlist.
+            playerPrefs().getString("lastQueue", null)?.let { resume(it) }
+            return
+        }
+        if (c.playbackState == Player.STATE_IDLE) c.prepare()
+        c.play()
+    }
+
+    private fun toggleWords() {
+        showWords = !showWords
+        if (showWords && words.isEmpty()) toast("Слов для этого трека нет (их даёт сервер Jellyfin)")
+        refresh()
+    }
+
+    /** Cover and lyrics of the current track, loaded off the main thread. */
+    private fun details(item: MediaItem?) {
+        cover = null
+        words = emptyList()
+        deck.cover = null
+        val url = item?.mediaId ?: return
+        val art = item.mediaMetadata.extras?.getString("art")
+        val context = applicationContext
+        thread {
+            val bitmap = art?.let { a -> runCatching { loadArt(context, a) }.getOrNull() }
+            val lines = runCatching { Jellyfin.lyrics(context, url) }.getOrDefault(emptyList())
+            runOnUiThread {
+                if (url != shownUrl) return@runOnUiThread
+                cover = bitmap
+                words = lines
+                deck.cover = bitmap
+            }
+        }
+    }
+
+    private fun loadArt(context: Context, art: String): Bitmap? {
+        val uri = Uri.parse(art)
+        if (uri.scheme == "content") return context.contentResolver.loadThumbnail(uri, Size(600, 600), null)
+        val http = URL(art).openConnection()
+        http.connectTimeout = 10_000
+        http.readTimeout = 10_000
+        val server = Jellyfin.server(context)
+        if (server != null && art.startsWith("$server/")) {
+            http.setRequestProperty("Authorization", Jellyfin.authorization(context))
+        }
+        return http.getInputStream().use { BitmapFactory.decodeStream(it) }
+    }
+
+    private fun clock(ms: Long) = (ms / 1000).let {
+        if (it >= 3600) "%d:%02d:%02d".format(it / 3600, it / 60 % 60, it % 60) else "%d:%02d".format(it / 60, it % 60)
     }
 
     private fun login() {
@@ -366,13 +559,25 @@ class PlayerActivity : Activity() {
     }
 
     private fun start(chosen: Track) {
-        val c = controller ?: return
         val playable = tracks.filter { it.folder == null }
-        val items = playable.map {
+        val name = playlist.takeIf { tab == LISTS }
+        val saved = name?.let { Store.resume(this, it) }
+        val position = if (saved?.first == chosen.url) saved.second else Store.position(this, chosen.url)
+        play(playable, playable.indexOf(chosen), position, name)
+    }
+
+    private fun play(queue: List<Track>, index: Int, position: Long, name: String?) {
+        val c = controller ?: return
+        val items = queue.map {
+            val extras = Bundle().apply {
+                putString("queue", name)
+                putString("art", it.art)
+                putBoolean("radio", it.radio)
+            }
             MediaItem.Builder().setMediaId(it.url).setUri(Uri.parse(it.url)).setMediaMetadata(
-                MediaMetadata.Builder().setTitle(it.title).setArtist(it.subtitle).build()).build()
+                MediaMetadata.Builder().setTitle(it.title).setArtist(it.subtitle).setExtras(extras).build()).build()
         }
-        c.setMediaItems(items, playable.indexOf(chosen), C.TIME_UNSET)
+        c.setMediaItems(items, index, if (position > 0 && !queue[index].radio) position else C.TIME_UNSET)
         c.prepare()
         c.play()
     }
@@ -380,20 +585,35 @@ class PlayerActivity : Activity() {
     private fun refresh() {
         val c = controller
         val playing = c?.isPlaying == true
-        play.text = if (playing) "⏸" else "▶"
-        if (scope.active != playing) scope.active = playing
+        play.icon = if (playing) Icon.PAUSE else Icon.PLAY
+        if (scope.active != playing) {
+            scope.active = playing
+            deck.active = playing
+        }
+        val item = c?.currentMediaItem
+        if (item?.mediaId != shownUrl) {
+            shownUrl = item?.mediaId
+            details(item)
+        }
+        heart.icon = if (item != null && Store.isFavorite(this, item.mediaId)) Icon.HEART_ON else Icon.HEART
         val meta = c?.mediaMetadata
         title.text = meta?.title ?: "Enzo-Muzzz"
         info.text = meta?.artist ?: "Выбери файл или станцию"
         val duration = c?.duration ?: C.TIME_UNSET
         val known = duration > 0
-        seek.isEnabled = known && c?.isCurrentMediaItemSeekable == true
+        val seekable = known && c?.isCurrentMediaItemSeekable == true
+        seek.isEnabled = seekable
+        back30.alpha = if (seekable) 1f else 0.35f
+        forward30.alpha = back30.alpha
         if (!seek.isPressed) seek.progress = if (known) (c!!.currentPosition * 1000 / duration).toInt() else 0
-        fun clock(ms: Long) = (ms / 1000).let { "%d:%02d".format(it / 60, it % 60) }
         time.text = when {
-            c == null || c.currentMediaItem == null -> ""
+            c == null || item == null -> ""
             known -> "${clock(c.currentPosition)} / ${clock(duration)}"
             else -> "эфир"
+        }
+        deck.lyrics = if (!showWords || words.isEmpty()) null else {
+            val now = c?.currentPosition ?: 0
+            words.map { it.second } to words.indexOfLast { it.first in 0..now }
         }
     }
 
@@ -414,11 +634,8 @@ class PlayerActivity : Activity() {
             .setPositiveButton("Добавить") { _, _ ->
                 val url = input.text.toString().trim()
                 if (url.startsWith("http")) {
-                    if (Library.favorites(this).none { it.url == url }) {
-                        Library.toggleFavorite(this, Track(Uri.parse(url).host ?: url, url, url, radio = true))
-                    }
-                    request++
-                    show(Library.favorites(this) + Library.builtIn)
+                    Store.add(this, Store.FAVORITES, listOf(Track(Uri.parse(url).host ?: url, url, url, radio = true)))
+                    toast("Ссылка в избранном (вкладка «Списки»)")
                 }
             }
             .setNegativeButton("Отмена", null).show()
