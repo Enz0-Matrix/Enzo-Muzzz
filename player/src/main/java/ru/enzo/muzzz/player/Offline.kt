@@ -8,15 +8,14 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-/** Server tracks saved on the phone. The system DownloadManager does the work in the background. */
+/** Server and web tracks saved on the phone. The system DownloadManager does the work in the background. */
 object Offline {
     private fun index(c: Context) = JSONObject(c.playerPrefs().getString("offline", "{}")!!)
     private fun save(c: Context, index: JSONObject) =
         c.playerPrefs().edit().putString("offline", index.toString()).apply()
 
     fun canDownload(c: Context, t: Track): Boolean {
-        val server = Jellyfin.server(c) ?: return false
-        return t.url.startsWith("$server/")
+        return !t.radio && t.url.startsWith("http")
     }
 
     fun download(c: Context, items: List<Track>): Int {
@@ -26,8 +25,12 @@ object Offline {
         items.filter { canDownload(c, it) && !index.has(it.url) }.forEach {
             val name = UUID.randomUUID().toString()
             val request = DownloadManager.Request(Uri.parse(it.url))
-                .addRequestHeader("Authorization", Jellyfin.authorization(c))
-                .setTitle(it.title)
+            val server = Jellyfin.server(c)
+            // The server key goes only to the server.
+            if (server != null && it.url.startsWith("$server/")) {
+                request.addRequestHeader("Authorization", Jellyfin.authorization(c))
+            }
+            request.setTitle(it.title)
                 .setDestinationInExternalFilesDir(c, Environment.DIRECTORY_MUSIC, name)
             index.put(it.url, JSONObject().put("id", manager.enqueue(request)).put("file", name)
                 .put("title", it.title).put("subtitle", it.subtitle))

@@ -105,6 +105,7 @@ class PlayerActivity : Activity() {
         super.onCreate(savedInstanceState)
         tab = playerPrefs().getInt("tab", FILES)
         build()
+        if (savedInstanceState == null) shared(intent)
         requestPermissions(arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.POST_NOTIFICATIONS), 1)
     }
 
@@ -267,7 +268,8 @@ class PlayerActivity : Activity() {
         ))
 
         if (tab == LISTS) library.addView(row(
-            button("+ Новый список") { newList(emptyList()) },
+            button("+ Список") { newList(emptyList()) },
+            button("+ Ссылка") { addLink() },
             button("Удалить список") { deleteList() },
         ))
 
@@ -743,17 +745,66 @@ class PlayerActivity : Activity() {
         }.show()
     }
 
-    private fun addLink() {
-        val input = EditText(this).apply { hint = "https://…" }
-        AlertDialog.Builder(this).setTitle("Ссылка на поток или файл").setView(input)
-            .setPositiveButton("Добавить") { _, _ ->
+    private fun addLink(initial: String = "") {
+        val input = EditText(this).apply { hint = "https://…"; setText(initial) }
+        AlertDialog.Builder(this).setTitle("Поток, файл или страница с аудио").setView(input)
+            .setPositiveButton("Открыть") { _, _ ->
                 val url = input.text.toString().trim()
-                if (url.startsWith("http")) {
-                    Store.add(this, Store.FAVORITES, listOf(Track(Uri.parse(url).host ?: url, url, url, radio = true)))
-                    toast("Ссылка в избранном (вкладка «Списки»)")
-                }
+                if (url.startsWith("http")) openLink(url) else toast("Нужна ссылка, начинающаяся с http")
             }
             .setNegativeButton("Отмена", null).show()
+    }
+
+    private fun openLink(url: String) {
+        toast("Смотрю, что по ссылке…")
+        thread {
+            val result = runCatching { PageAudio.open(url) }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                result.onFailure { toast("Не открылось: ${it.message}") }
+                    .onSuccess { found(it) }
+            }
+        }
+    }
+
+    private fun found(result: PageAudio.Result) {
+        if (result.tracks.isEmpty()) {
+            AlertDialog.Builder(this).setTitle("Аудио не найдено")
+                .setMessage("На странице нет открытых ссылок на аудиофайлы. Возможно, плеер сайта " +
+                    "загружает их скриптом или они защищены.")
+                .setPositiveButton("Понятно", null).show()
+            return
+        }
+        val single = result.tracks.singleOrNull()
+        if (single?.radio == true) {
+            Store.add(this, Store.FAVORITES, result.tracks)
+            toast("Поток добавлен в избранное")
+        } else {
+            Store.add(this, result.title, result.tracks)
+        }
+        playerPrefs().edit().putInt("tab", LISTS).apply()
+        tab = LISTS
+        playlist = if (single?.radio == true) Store.FAVORITES else result.title
+        build()
+        if (single != null) return
+        AlertDialog.Builder(this).setTitle("Найдено файлов: ${result.tracks.size}")
+            .setMessage("Сохранены в список «${result.title}»")
+            .setPositiveButton("Слушать") { _, _ -> play(result.tracks, 0, 0, result.title) }
+            .setNeutralButton("Скачать на телефон") { _, _ -> download(result.tracks) }
+            .setNegativeButton("Позже", null).show()
+    }
+
+    /** "Share" from a browser. */
+    private fun shared(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val url = Regex("""https?://\S+""").find(intent.getStringExtra(Intent.EXTRA_TEXT) ?: "")?.value ?: return
+        intent.action = null
+        addLink(url)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        shared(intent)
     }
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
