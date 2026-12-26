@@ -50,6 +50,8 @@ class PlayerActivity : Activity() {
         const val RADIO = 1
         const val SERVER = 2
         const val LISTS = 3
+        const val TORRENT = 4
+        const val TORRENT_ITEM = "torrent:"
         const val BACK = "back"
         const val RESUME = "resume"
         const val OPEN_LIST = "list:"
@@ -64,6 +66,8 @@ class PlayerActivity : Activity() {
     private val folders = mutableListOf<String>()
     private var tracks = listOf<Track>()
     private var playlist: String? = null
+    /** Hash and title of the torrent whose files are shown. */
+    private var torrent: Pair<String, String>? = null
     private var shownUrl: String? = null
     private var cover: Bitmap? = null
     private var words = listOf<Pair<Long, String>>()
@@ -245,7 +249,7 @@ class PlayerActivity : Activity() {
             build()
         }.apply { if (tab == id) setTextColor(skin.accent) }
         library.addView(row(tabButton("Файлы", FILES), tabButton("Радио", RADIO), tabButton("Сервер", SERVER),
-            tabButton("Списки", LISTS)))
+            tabButton("Торрент", TORRENT), tabButton("Списки", LISTS)))
 
         query = EditText(this).apply {
             hint = if (tab == RADIO) "Название станции" else "Поиск"
@@ -267,6 +271,14 @@ class PlayerActivity : Activity() {
             button("Выйти") { Jellyfin.logout(this); folders.clear(); load() },
         ))
 
+        if (tab == TORRENT) library.addView(row(
+            button("+ Magnet") { askMagnet() },
+            button("+ Файл") {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 3)
+            },
+            button("Настройки") { torrentSettings() },
+        ))
         if (tab == LISTS) library.addView(row(
             button("+ Список") { newList(emptyList()) },
             button("+ Ссылка") { addLink() },
@@ -301,6 +313,7 @@ class PlayerActivity : Activity() {
             RADIO -> searchRadio()
             LISTS -> loadLists()
             SERVER -> loadServer()
+            TORRENT -> loadTorrents()
             else -> {
                 if (checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) return
                 val text = query.text.toString()
@@ -389,8 +402,14 @@ class PlayerActivity : Activity() {
         when {
             folder == RESUME -> playlist?.let { resume(it) }
             folder.startsWith(OPEN_LIST) -> { playlist = folder.removePrefix(OPEN_LIST); load() }
+            folder.startsWith(TORRENT_ITEM) -> {
+                torrent = folder.removePrefix(TORRENT_ITEM) to item.title
+                query.setText("")
+                load()
+            }
             else -> {
-                if (folder != BACK) folders.add(folder)
+                if (tab == TORRENT) torrent = null
+                else if (folder != BACK) folders.add(folder)
                 else if (tab == LISTS) playlist = null
                 else folders.removeLastOrNull()
                 query.setText("")
@@ -410,6 +429,7 @@ class PlayerActivity : Activity() {
     private fun menu(item: Track) {
         val folder = item.folder
         if (folder == BACK || folder == RESUME || folder?.startsWith(OPEN_LIST) == true) return
+        if (folder?.startsWith(TORRENT_ITEM) == true) return torrentMenu(item, folder.removePrefix(TORRENT_ITEM))
         val all = tracks.filter { it.folder == null }
         val actions = mutableListOf<Pair<String, () -> Unit>>()
         if (folder == null && tab == LISTS && playlist == BOOKMARKS) {
@@ -763,7 +783,9 @@ class PlayerActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode != 2 || resultCode != RESULT_OK || data == null) return
+        if (resultCode != RESULT_OK || data == null) return
+        if (requestCode == 3) return openTorrentFile(data.data ?: return)
+        if (requestCode != 2) return
         val links = data.getStringArrayListExtra(BrowserActivity.LINKS) ?: return
         val title = data.getStringExtra(BrowserActivity.TITLE)?.take(60)?.ifBlank { null } ?: "Из браузера"
         found(PageAudio.Result(title, links.map {
@@ -815,12 +837,145 @@ class PlayerActivity : Activity() {
             .setNegativeButton("Позже", null).show()
     }
 
-    /** "Share" from a browser. */
+    /** "Share" from a browser, a magnet link, or an opened .torrent file. */
     private fun shared(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
-        val url = Regex("""https?://\S+""").find(intent.getStringExtra(Intent.EXTRA_TEXT) ?: "")?.value ?: return
+        when (intent?.action) {
+            Intent.ACTION_SEND -> {
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: ""
+                val url = Regex("""(magnet:\?|https?://)\S+""").find(text)?.value ?: return
+                if (url.startsWith("magnet:")) addTorrent { Torrent.addMagnet(it, url) } else addLink(url)
+            }
+            Intent.ACTION_VIEW -> {
+                val uri = intent.data ?: return
+                if (uri.scheme == "magnet") addTorrent { Torrent.addMagnet(it, uri.toString()) } else openTorrentFile(uri)
+            }
+            else -> return
+        }
         intent.action = null
-        addLink(url)
+    }
+
+    private fun loadTorrents() {
+        if (Torrent.server(this) == null) {
+            show(emptyList())
+            info.text = "Нажми «Настройки» и укажи свой TorrServer"
+            return
+        }
+        val context = applicationContext
+        val text = query.text.toString()
+        val open = torrent
+        background({
+            if (open == null) {
+                Torrent.list(context).filter { it.title.contains(text, true) }.map {
+                    Track(it.title, "${it.size / 1_000_000} МБ", "", folder = TORRENT_ITEM + it.hash)
+                }
+            } else {
+                listOf(Track("⬆ Все раздачи", open.second, "", folder = BACK)) +
+                    Torrent.files(context, open.first, open.second).filter { it.title.contains(text, true) }
+            }
+        }, "TorrServer недоступен")
+    }
+
+    private fun addTorrent(add: (Context) -> String) {
+        if (Torrent.server(this) == null) {
+            toast("Сначала укажи TorrServer в настройках вкладки «Торрент»")
+            return torrentSettings()
+        }
+        toast("Добавляю торрент…")
+        val context = applicationContext
+        thread {
+            val result = runCatching { add(context) }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                result.onSuccess {
+                    playerPrefs().edit().putInt("tab", TORRENT).apply()
+                    tab = TORRENT
+                    torrent = it to "Новая раздача"
+                    build()
+                }.onFailure { toast("Не добавилось: ${it.message}") }
+            }
+        }
+    }
+
+    private fun openTorrentFile(uri: Uri) {
+        val resolver = applicationContext.contentResolver
+        addTorrent { context ->
+            val bytes = resolver.openInputStream(uri)!!.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(16_384)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    if (out.size() > 5_000_000) error("это не похоже на .torrent")
+                }
+                out.toByteArray()
+            }
+            Torrent.addFile(context, bytes)
+        }
+    }
+
+    private fun askMagnet() {
+        val input = EditText(this).apply { hint = "magnet:?xt=…" }
+        AlertDialog.Builder(this).setTitle("Magnet-ссылка или ссылка на .torrent").setView(input)
+            .setPositiveButton("Добавить") { _, _ ->
+                val link = input.text.toString().trim()
+                if (link.isNotEmpty()) addTorrent { Torrent.addMagnet(it, link) }
+            }
+            .setNegativeButton("Отмена", null).show()
+    }
+
+    private fun torrentSettings() {
+        val prefs = playerPrefs()
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), 0, dp(20), 0) }
+        fun field(label: String, key: String, type: Int) = EditText(this).apply {
+            hint = label
+            setText(prefs.getString(key, ""))
+            inputType = InputType.TYPE_CLASS_TEXT or type
+            box.addView(this)
+        }
+        val uriType = InputType.TYPE_TEXT_VARIATION_URI
+        val secret = InputType.TYPE_TEXT_VARIATION_PASSWORD
+        val texts = listOf(
+            "tsServer" to field("Адрес TorrServer", "tsServer", uriType),
+            "tsUser" to field("TorrServer: имя", "tsUser", 0),
+            "tsPassword" to field("TorrServer: пароль", "tsPassword", secret),
+            "qbServer" to field("Адрес qBittorrent", "qbServer", uriType),
+            "qbUser" to field("qBittorrent: имя", "qbUser", 0),
+            "qbPassword" to field("qBittorrent: пароль", "qbPassword", secret),
+            "qbPath" to field("Папка на сервере (как её видит qBittorrent)", "qbPath", 0),
+        )
+        AlertDialog.Builder(this).setTitle("Торренты")
+            .setView(android.widget.ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Сохранить") { _, _ ->
+                val edit = prefs.edit()
+                texts.forEach { (key, view) ->
+                    val value = view.text.toString()
+                    if (key.endsWith("Server")) edit.putString(key, Torrent.address(value))
+                    else edit.putString(key, value)
+                }
+                edit.apply()
+                torrent = null
+                load()
+            }
+            .setNegativeButton("Отмена", null).show()
+    }
+
+    private fun torrentMenu(item: Track, hash: String) {
+        val context = applicationContext
+        fun act(done: String, work: () -> Unit) {
+            thread {
+                val result = runCatching(work)
+                runOnUiThread {
+                    result.onSuccess { toast(done); load() }.onFailure { toast("Не вышло: ${it.message}") }
+                }
+            }
+        }
+        val actions = listOf<Pair<String, () -> Unit>>(
+            "Скачать на сервер (qBittorrent)" to { act("Отдал qBittorrent") { Torrent.keepOnServer(context, hash) } },
+            "Убрать из TorrServer" to { act("Убрано") { Torrent.remove(context, hash) } },
+        )
+        AlertDialog.Builder(this).setTitle(item.title)
+            .setItems(actions.map { it.first }.toTypedArray<CharSequence>()) { _, i -> actions[i].second() }.show()
     }
 
     override fun onNewIntent(intent: Intent) {

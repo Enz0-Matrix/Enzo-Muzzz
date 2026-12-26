@@ -1,0 +1,14 @@
+# TorrServer for the "Торрент" tab. Run: docker compose -f torrserver-compose.yml up -d
+# Before the first start create ./ts/config/accs.db with one line: {"name":"a-long-password"}
+services:
+  torrserver:
+    image: ghcr.io/yourok/torrserver:latest
+    container_name: torrserver
+    restart: unless-stopped
+    environment:
+      - TS_HTTPAUTH=1
+    volumes:
+      - ./ts:/opt/ts
+    ports:
+      # Local only: publish it through your HTTPS reverse proxy, as Jellyfin is published.
+      - "127.0.0.1:8090:8090"

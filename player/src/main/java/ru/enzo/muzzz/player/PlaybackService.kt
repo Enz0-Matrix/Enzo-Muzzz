@@ -131,6 +131,8 @@ class PlaybackService : MediaSessionService() {
             val server = Jellyfin.server(this)
             val local = Offline.file(this, spec.uri.toString())
             if (local != null) spec.withUri(Uri.fromFile(local))
+            else if (Torrent.server(this)?.let { spec.uri.toString().startsWith("$it/") } == true)
+                Torrent.authorization(this)?.let { spec.withAdditionalHeaders(mapOf("Authorization" to it)) } ?: spec
             else if (server != null && spec.uri.toString().startsWith("$server/"))
                 spec.withAdditionalHeaders(mapOf("Authorization" to Jellyfin.authorization(this)))
             else spec

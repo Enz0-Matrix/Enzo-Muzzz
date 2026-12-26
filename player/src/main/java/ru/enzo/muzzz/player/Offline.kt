@@ -30,6 +30,10 @@ object Offline {
             if (server != null && it.url.startsWith("$server/")) {
                 request.addRequestHeader("Authorization", Jellyfin.authorization(c))
             }
+            val torrents = Torrent.server(c)
+            if (torrents != null && it.url.startsWith("$torrents/")) {
+                Torrent.authorization(c)?.let { key -> request.addRequestHeader("Authorization", key) }
+            }
             request.setTitle(it.title)
                 .setDestinationInExternalFilesDir(c, Environment.DIRECTORY_MUSIC, name)
             index.put(it.url, JSONObject().put("id", manager.enqueue(request)).put("file", name)
