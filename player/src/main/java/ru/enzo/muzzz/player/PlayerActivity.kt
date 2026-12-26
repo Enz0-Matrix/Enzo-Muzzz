@@ -752,7 +752,23 @@ class PlayerActivity : Activity() {
                 val url = input.text.toString().trim()
                 if (url.startsWith("http")) openLink(url) else toast("Нужна ссылка, начинающаяся с http")
             }
+            .setNeutralButton("В браузере") { _, _ -> browse(input.text.toString().trim()) }
             .setNegativeButton("Отмена", null).show()
+    }
+
+    private fun browse(url: String) {
+        if (!url.startsWith("http")) return toast("Нужна ссылка, начинающаяся с http")
+        startActivityForResult(Intent(this, BrowserActivity::class.java).putExtra(BrowserActivity.URL, url), 2)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != 2 || resultCode != RESULT_OK || data == null) return
+        val links = data.getStringArrayListExtra(BrowserActivity.LINKS) ?: return
+        val title = data.getStringExtra(BrowserActivity.TITLE)?.take(60)?.ifBlank { null } ?: "Из браузера"
+        found(PageAudio.Result(title, links.map {
+            Track(Uri.decode(it.substringBefore('?').substringAfterLast('/')), title, it)
+        }))
     }
 
     private fun openLink(url: String) {
@@ -761,20 +777,25 @@ class PlayerActivity : Activity() {
             val result = runCatching { PageAudio.open(url) }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                result.onFailure { toast("Не открылось: ${it.message}") }
-                    .onSuccess { found(it) }
+                // A site that refuses the app may still open for a person in the browser.
+                result.onFailure { offerBrowser(url, "Не открылось: ${it.message}.") }
+                    .onSuccess {
+                        if (it.tracks.isEmpty()) offerBrowser(url, "Открытых ссылок на аудио не видно.")
+                        else found(it)
+                    }
             }
         }
     }
 
+    private fun offerBrowser(url: String, reason: String) {
+        AlertDialog.Builder(this).setTitle("Аудио не найдено")
+            .setMessage("$reason Открой страницу во встроенном браузере и включи на ней плеер.")
+            .setPositiveButton("Открыть") { _, _ -> browse(url) }
+            .setNegativeButton("Отмена", null).show()
+    }
+
     private fun found(result: PageAudio.Result) {
-        if (result.tracks.isEmpty()) {
-            AlertDialog.Builder(this).setTitle("Аудио не найдено")
-                .setMessage("На странице нет открытых ссылок на аудиофайлы. Возможно, плеер сайта " +
-                    "загружает их скриптом или они защищены.")
-                .setPositiveButton("Понятно", null).show()
-            return
-        }
+        if (result.tracks.isEmpty()) return
         val single = result.tracks.singleOrNull()
         if (single?.radio == true) {
             Store.add(this, Store.FAVORITES, result.tracks)

@@ -17,7 +17,7 @@ object Jellyfin {
         val device = prefs.getString("jfDevice", null) ?: UUID.randomUUID().toString()
             .also { prefs.edit().putString("jfDevice", it).apply() }
         val token = prefs.getString("jfToken", null)?.let { ", Token=\"$it\"" } ?: ""
-        return "MediaBrowser Client=\"Enzo-Muzzz\", Device=\"Android\", DeviceId=\"$device\", Version=\"0.9\"$token"
+        return "MediaBrowser Client=\"Enzo-Muzzz\", Device=\"Android\", DeviceId=\"$device\", Version=\"0.10\"$token"
     }
 
     fun login(c: Context, address: String, user: String, password: String) {
